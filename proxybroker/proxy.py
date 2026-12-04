@@ -121,6 +121,19 @@ class Proxy:
             avg=self.avg_resp_time,
         )
 
+    def __lt__(self, other):
+        """Order by quality so heap entries never compare equal-priority proxies.
+
+        heapq falls back to comparing the second tuple element when priorities
+        tie; without this it raises TypeError on two proxies with equal
+        avg_resp_time.
+        """
+        return (self.avg_resp_time, self.host, self.port) < (
+            other.avg_resp_time,
+            other.host,
+            other.port,
+        )
+
     @property
     def types(self):
         """Types (protocols) supported by the proxy.
@@ -316,29 +329,26 @@ class Proxy:
         try:
             if ssl:
                 _type = "ssl"
-                # For SSL connections over existing proxy connection, we need to upgrade
-                # the existing connection to SSL. Use start_tls to avoid deprecated socket access.
-                transport = self._writer["conn"].transport
+                # Upgrade the existing proxy connection to TLS. asyncio's
+                # loop-level start_tls() is still the only API that hands back
+                # the upgraded transport, but the loop must come from the
+                # writer itself — asyncio.get_event_loop() is deprecated in
+                # 3.13 and returns the wrong loop when called off-thread.
+                conn = self._writer["conn"]
+                loop = conn._loop
                 protocol = asyncio.StreamReaderProtocol(asyncio.StreamReader())
-
-                # Upgrade transport to SSL
                 ssl_transport = await asyncio.wait_for(
-                    asyncio.get_event_loop().start_tls(
-                        transport,
+                    loop.start_tls(
+                        conn.transport,
                         protocol,
                         self._ssl_context,
                         server_hostname=self.host,
                     ),
                     timeout=self._timeout,
                 )
-
-                # Create new reader/writer for SSL connection
                 self._reader[_type] = protocol._stream_reader
                 self._writer[_type] = asyncio.StreamWriter(
-                    ssl_transport,
-                    protocol,
-                    self._reader[_type],
-                    asyncio.get_event_loop(),
+                    ssl_transport, protocol, self._reader[_type], loop
                 )
             else:
                 _type = "conn"
@@ -346,7 +356,7 @@ class Proxy:
                 self._reader[_type], self._writer[_type] = await asyncio.wait_for(
                     asyncio.open_connection(**params), timeout=self._timeout
                 )
-        except asyncio.TimeoutError as e:
+        except TimeoutError as e:
             msg += "Connection: timeout"
             err = ProxyTimeoutError(msg)
             raise err from e
@@ -354,9 +364,6 @@ class Proxy:
             msg += "Connection: failed"
             err = ProxyConnError(msg)
             raise err from e
-        # except asyncio.CancelledError:
-        #     log.debug('Cancelled in proxy.connect()')
-        #     raise ProxyConnError()
         else:
             msg += "Connection: success"
             self._closed = False
@@ -395,10 +402,10 @@ class Proxy:
         try:
             self.writer.write(_req)
             await self.writer.drain()
-        except ConnectionResetError:
+        except ConnectionResetError as e:
             msg = "; Sending: failed"
             err = ProxySendError(msg)
-            raise err
+            raise err from e
         finally:
             self.log("Request: %s%s" % (req, msg), err=err)
 
@@ -409,7 +416,7 @@ class Proxy:
             resp = await asyncio.wait_for(
                 self._recv(length, head_only), timeout=self._timeout
             )
-        except asyncio.TimeoutError as e:
+        except TimeoutError as e:
             msg = "Received: timeout"
             err = ProxyTimeoutError(msg)
             raise err from e

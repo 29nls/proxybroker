@@ -10,14 +10,16 @@ from .utils import get_headers, log
 
 
 class Judge:
-    """Proxy Judge."""
+    """Proxy Judge.
 
-    available = {"HTTP": [], "HTTPS": [], "SMTP": []}
-    ev = {
-        "HTTP": asyncio.Event(),
-        "HTTPS": asyncio.Event(),
-        "SMTP": asyncio.Event(),
-    }
+    Judges are validated against the real external IP, then registered so the
+    checker can pick one at random per protocol.
+
+    State lives on the instance, not the class: the previous class-level
+    ``available``/``ev`` containers survived across ``Checker`` instances and
+    across event loops, so a second run inherited an already-``set()`` event
+    and skipped judge verification entirely.
+    """
 
     def __init__(self, url, timeout=8, verify_ssl=False, loop=None):
         self.url = url
@@ -40,27 +42,7 @@ class Judge:
         """Class representation"""
         return "<Judge [%s] %s>" % (self.scheme, self.host)
 
-    @classmethod
-    def get_random(cls, proto):
-        if proto == "HTTPS":
-            scheme = "HTTPS"
-        elif proto == "CONNECT:25":
-            scheme = "SMTP"
-        else:
-            scheme = "HTTP"
-        return random.choice(cls.available[scheme])
-
-    @classmethod
-    def clear(cls):
-        cls.available["HTTP"].clear()
-        cls.available["HTTPS"].clear()
-        cls.available["SMTP"].clear()
-        cls.ev["HTTP"].clear()
-        cls.ev["HTTPS"].clear()
-        cls.ev["SMTP"].clear()
-
     async def check(self, real_ext_ip):
-        # TODO: need refactoring
         try:
             self.ip = await self._resolver.resolve(self.host)
         except ResolveError:
@@ -68,62 +50,98 @@ class Judge:
 
         if self.scheme == "SMTP":
             self.is_working = True
-            self.available[self.scheme].append(self)
-            self.ev[self.scheme].set()
             return
+
+        # Accept any of our external addresses: a dual-stack host may reach this
+        # judge over IPv4 or IPv6 depending on the route it picks.
+        real_ips = (
+            set(real_ext_ip)
+            if isinstance(real_ext_ip, (list, tuple, set, frozenset))
+            else {real_ext_ip}
+        )
 
         page = False
         headers, rv = get_headers(rv=True)
+        timeout = aiohttp.ClientTimeout(total=self.timeout)
         connector = aiohttp.TCPConnector(
-            loop=self._loop, ssl=self.verify_ssl, force_close=True
+            ssl=self.verify_ssl, force_close=True, limit=4
         )
         try:
-            timeout = aiohttp.ClientTimeout(total=self.timeout)
             async with (
-                aiohttp.ClientSession(connector=connector, timeout=timeout) as session,
+                aiohttp.ClientSession(
+                    connector=connector, timeout=timeout
+                ) as session,
                 session.get(
                     url=self.url, headers=headers, allow_redirects=False
                 ) as resp,
             ):
                 page = await resp.text()
-        except (
-            asyncio.TimeoutError,
-            aiohttp.ClientOSError,
-            aiohttp.ClientResponseError,
-            aiohttp.ServerDisconnectedError,
-        ) as e:
+        except (TimeoutError, aiohttp.ClientError) as e:
             log.debug("%s is failed. Error: %r;" % (self, e))
             return
 
         page = page.lower()
+        ip_on_page = any(ip in page for ip in real_ips if ip)
 
-        if resp.status == 200 and real_ext_ip in page and rv in page:
+        if resp.status == 200 and ip_on_page and rv in page:
             self.marks["via"] = page.count("via")
             self.marks["proxy"] = page.count("proxy")
             self.is_working = True
-            self.available[self.scheme].append(self)
-            self.ev[self.scheme].set()
             log.debug("%s is verified" % self)
         else:
             log.debug(
                 f"{self} is failed. HTTP status code: {resp.status}; "
-                f"Real IP on page: {real_ext_ip in page}; Version: {rv in page}; "
+                f"Real IP on page: {ip_on_page}; Version: {rv in page}; "
                 f"Response: {page}"
             )
 
 
+class JudgePool:
+    """Per-Checker registry of verified judges.
+
+    Replaces the old class-level ``Judge.available`` / ``Judge.ev`` globals.
+    """
+
+    SCHEMES = ("HTTP", "HTTPS", "SMTP")
+
+    def __init__(self):
+        self.available = {scheme: [] for scheme in self.SCHEMES}
+
+    def clear(self):
+        for scheme in self.SCHEMES:
+            self.available[scheme].clear()
+
+    def add(self, judge):
+        self.available[judge.scheme].append(judge)
+
+    def get_random(self, proto):
+        if proto == "HTTPS":
+            scheme = "HTTPS"
+        elif proto == "CONNECT:25":
+            scheme = "SMTP"
+        else:
+            scheme = "HTTP"
+        return random.choice(self.available[scheme])
+
+    def has(self, scheme):
+        return bool(self.available[scheme])
+
+
 def get_judges(judges=None, timeout=8, verify_ssl=False):
+    """Build Judge objects.
+
+    An empty list falls back to the built-in judges, matching the documented
+    contract in the public-API tests (``judges=[]`` is treated as "no
+    preference", not "no judges").
+    """
     judges = judges or [
         "http://httpbin.org/get?show_env",
         "https://httpbin.org/get?show_env",
+        "https://httpbingo.org/get?show_env",
         "smtp://smtp.gmail.com",
         "smtp://aspmx.l.google.com",
         "http://azenv.net/",
-        "https://www.proxy-listen.de/azenv.php",
-        "http://www.proxyfire.net/fastenv",
         "http://proxyjudge.us/azenv.php",
-        "http://ip.spys.ru/",
-        "http://www.proxy-listen.de/azenv.php",
     ]
     _judges = []
     for j in judges:

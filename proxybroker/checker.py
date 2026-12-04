@@ -13,7 +13,7 @@ from .errors import (
     ProxyTimeoutError,
     ResolveError,
 )
-from .judge import Judge, get_judges
+from .judge import JudgePool, get_judges
 from .negotiators import NGTRS
 from .resolver import Resolver
 from .utils import get_all_ip, get_headers, get_status_code, log, parse_headers
@@ -35,7 +35,7 @@ class Checker:
         post=False,
         loop=None,
     ):
-        Judge.clear()
+        self._judge_pool = JudgePool()
         self._judges = get_judges(judges, timeout, verify_ssl)
         self._method = "POST" if post else "GET"
         self._max_tries = max_tries
@@ -59,12 +59,17 @@ class Checker:
         self._ngtrs = {proto for proto in types or NGTRS}
 
     async def check_judges(self):
-        # TODO: need refactoring
         log.debug("Start check judges")
         stime = time.time()
-        await asyncio.gather(
-            *[j.check(real_ext_ip=self._real_ext_ip) for j in self._judges]
+        results = await asyncio.gather(
+            *[j.check(real_ext_ip=self._real_ext_ip) for j in self._judges],
+            return_exceptions=True,
         )
+        for judge, result in zip(self._judges, results, strict=True):
+            if isinstance(result, BaseException):
+                log.debug("%s: judge check raised %r", judge, result)
+            elif judge.is_working:
+                self._judge_pool.add(judge)
 
         self._judges = [j for j in self._judges if j.is_working]
         log.debug(
@@ -74,22 +79,17 @@ class Checker:
         nojudges = []
         disable_protocols = []
 
-        if len(Judge.available["HTTP"]) == 0:
+        if not self._judge_pool.has("HTTP"):
             nojudges.append("HTTP")
             disable_protocols.extend(["HTTP", "CONNECT:80", "SOCKS4", "SOCKS5"])
             self._req_http_proto = False
-            # for coroutines, which is already waiting
-            Judge.ev["HTTP"].set()
-        if len(Judge.available["HTTPS"]) == 0:
+        if not self._judge_pool.has("HTTPS"):
             nojudges.append("HTTPS")
             disable_protocols.append("HTTPS")
             self._req_https_proto = False
-            # for coroutines, which is already waiting
-            Judge.ev["HTTPS"].set()
-        if len(Judge.available["SMTP"]) == 0:
+        if not self._judge_pool.has("SMTP"):
             disable_protocols.append("SMTP")
             self._req_smtp_proto = False
-            Judge.ev["SMTP"].set()
 
         for proto in disable_protocols:
             if proto in self._ngtrs:
@@ -140,34 +140,35 @@ class Checker:
                 proxy.log("Found in DNSBL")
                 return False
 
-        if self._req_http_proto:
-            await Judge.ev["HTTP"].wait()
-        if self._req_https_proto:
-            await Judge.ev["HTTPS"].wait()
-        if self._req_smtp_proto:
-            await Judge.ev["SMTP"].wait()
-
         if proxy.expected_types:
             ngtrs = proxy.expected_types & self._ngtrs
         else:
             ngtrs = self._ngtrs
 
+        if not ngtrs:
+            proxy.log("No negotiator enabled for the requested types")
+            return False
+
+        # Probes stay sequential on purpose: a Proxy owns exactly one
+        # connection (self._reader/self._writer), so probing two protocols
+        # concurrently would have them clobber each other's sockets.
         results = []
         for proto in ngtrs:
-            if proto == "CONNECT:25":
-                result = await self._check_conn_25(proxy, proto)
-            else:
-                result = await self._check(proxy, proto)
-            results.append(result)
+            results.append(await self._check_one(proxy, proto))
 
-        proxy.is_working = True if any(results) else False
+        proxy.is_working = any(results)
 
         if proxy.is_working and self._types_passed(proxy):
             return True
         return False
 
+    async def _check_one(self, proxy, proto):
+        if proto == "CONNECT:25":
+            return await self._check_conn_25(proxy, proto)
+        return await self._check(proxy, proto)
+
     async def _check_conn_25(self, proxy, proto):
-        judge = Judge.get_random(proto)
+        judge = self._judge_pool.get_random(proto)
         proxy.log("Selected judge: %s" % judge)
         result = False
         for _ in range(self._max_tries):
@@ -195,7 +196,7 @@ class Checker:
         return result
 
     async def _check(self, proxy, proto):
-        judge = Judge.get_random(proto)
+        judge = self._judge_pool.get_random(proto)
         proxy.log("Selected judge: %s" % judge)
         result = False
         for _ in range(self._max_tries):
@@ -324,11 +325,17 @@ def _get_anonymity_lvl(real_ext_ip, proxy, judge, content):
     content = content.lower()
     foundIP = get_all_ip(content)
 
+    real_ips = (
+        set(real_ext_ip)
+        if isinstance(real_ext_ip, (list, tuple, set, frozenset))
+        else {real_ext_ip}
+    )
+
     via = (content.count("via") > judge.marks["via"]) or (
         content.count("proxy") > judge.marks["proxy"]
     )
 
-    if real_ext_ip in foundIP:
+    if real_ips & foundIP:
         lvl = "Transparent"
     elif via:
         lvl = "Anonymous"

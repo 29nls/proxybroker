@@ -181,7 +181,6 @@ class Broker:
             Added: :attr:`post`, :attr:`strict`, :attr:`dnsbl`.
             Changed: :attr:`types` is required.
         """
-        ip = await self._resolver.get_real_ext_ip()
         types = _update_types(types)
 
         if not types:
@@ -192,7 +191,7 @@ class Broker:
             timeout=self._timeout,
             verify_ssl=self._verify_ssl,
             max_tries=self._max_tries,
-            real_ext_ip=ip,
+            real_ext_ip=None,
             types=types,
             post=post,
             strict=strict,
@@ -201,6 +200,12 @@ class Broker:
         )
         self._countries = countries
         self._limit = limit
+
+        # Resolve our own external address(es) before judges are verified: a
+        # judge is only usable if it echoes back one of them. The checker is
+        # created first so it exists as soon as find() is called, even if the
+        # lookup is still in flight.
+        self._checker._real_ext_ip = await self._resolver.get_real_ext_ips()
 
         tasks = [asyncio.create_task(self._checker.check_judges())]
         if data:

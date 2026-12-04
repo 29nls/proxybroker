@@ -1,4 +1,6 @@
 import asyncio
+import json
+import random
 import re
 import warnings
 from base64 import b64decode
@@ -10,6 +12,17 @@ import aiohttp
 
 from .errors import BadStatusError
 from .utils import IPPattern, IPPortPatternGlobal, get_headers, log
+
+# Shared defaults for every provider request. A single connection pool for the
+# whole process beats one ClientSession per provider per grab cycle: in serve
+# mode providers are re-polled every GRAB_PAUSE seconds, which used to build and
+# tear down ~50 sessions (and their connectors) per cycle.
+DEFAULT_MAX_CONN = 4
+DEFAULT_TIMEOUT = 20
+USER_AGENT = (
+    "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 "
+    "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+)
 
 
 class Provider:
@@ -32,17 +45,29 @@ class Provider:
     _pattern = IPPortPatternGlobal
 
     def __init__(
-        self, url=None, proto=(), max_conn=4, max_tries=3, timeout=20, loop=None
+        self,
+        url=None,
+        proto=(),
+        max_conn=DEFAULT_MAX_CONN,
+        max_tries=3,
+        timeout=DEFAULT_TIMEOUT,
+        loop=None,
+        session=None,
     ):
         if url:
             self.domain = urlparse(url).netloc
         self.url = url
-        self.proto = proto
+        self.proto = tuple(proto) if proto else ()
         self._max_tries = max_tries
         self._timeout = timeout
-        self._session = None
+        self._session = session
+        self._owns_session = session is None
+        self._not_modified = False
         self._cookies = {}
         self._proxies = set()
+        # HTTP validators per URL, so re-polling an unchanged list costs a
+        # conditional request instead of a full download.
+        self._validators = {}
         # concurrent connections on the current provider
         self._sem_provider = asyncio.Semaphore(max_conn)
         try:
@@ -78,16 +103,30 @@ class Provider:
         """
         log.debug("Try to get proxies from %s" % self.domain)
 
-        async with aiohttp.ClientSession(
-            headers=get_headers(), cookies=self._cookies
-        ) as self._session:
+        if self._session is not None and not self._session.closed:
             await self._pipe()
+        else:
+            async with self._session_factory() as session:
+                self._session = session
+                await self._pipe()
+            if self._owns_session:
+                self._session = None
 
         log.debug(
             "%d proxies received from %s: %s"
             % (len(self.proxies), self.domain, self.proxies)
         )
         return self.proxies
+
+    def _session_factory(self):
+        timeout = aiohttp.ClientTimeout(total=self._timeout * self._max_tries + 5)
+        connector = aiohttp.TCPConnector(limit=DEFAULT_MAX_CONN * 4, ttl_dns_cache=300)
+        return aiohttp.ClientSession(
+            headers={**get_headers(), "User-Agent": USER_AGENT},
+            cookies=self._cookies,
+            timeout=timeout,
+            connector=connector,
+        )
 
     async def _pipe(self):
         await self._find_on_page(self.url)
@@ -103,10 +142,14 @@ class Provider:
                 tasks.append(self._find_on_page(**url))
             else:
                 tasks.append(self._find_on_page(url))
-        await asyncio.gather(*tasks)
+        await asyncio.gather(*tasks, return_exceptions=True)
 
     async def _find_on_page(self, url, data=None, headers=None, method="GET"):
         page = await self.get(url, data=data, headers=headers, method=method)
+        if self._not_modified:
+            # 304: the list has not changed since the last poll, keep what we
+            # already parsed instead of re-parsing an empty page.
+            return
         oldcount = len(self.proxies)
         try:
             received = self.find_proxies(page)
@@ -123,22 +166,41 @@ class Provider:
         )
 
     async def get(self, url, data=None, headers=None, method="GET"):
-        for _ in range(self._max_tries):
+        """Fetch a page, retrying with backoff. Returns "" on failure.
+
+        Sets :attr:`_not_modified` when the server answered 304, so callers can
+        skip re-parsing without changing this method's str return contract.
+        """
+        page = ""
+        self._not_modified = False
+        for attempt in range(self._max_tries):
             page = await self._get(url, data=data, headers=headers, method=method)
+            if page is None:  # 304 Not Modified
+                self._not_modified = True
+                return ""
             if page:
                 break
+            if attempt + 1 < self._max_tries:
+                # Exponential backoff with jitter: hammering a dead provider
+                # three times in a row only earns rate limits.
+                await asyncio.sleep(min(2**attempt, 8) * (0.5 + random.random()))
         return page
 
     async def _get(self, url, data=None, headers=None, method="GET"):
         page = ""
+        req_headers = dict(headers or {})
+        cached = self._validators.get(url)
+        if cached and method == "GET":
+            req_headers.update(cached)
         try:
-            timeout = aiohttp.ClientTimeout(total=self._timeout)
             async with (
                 self._sem_provider,
                 self._session.request(
-                    method, url, data=data, headers=headers, timeout=timeout
+                    method, url, data=data, headers=req_headers
                 ) as resp,
             ):
+                if resp.status == 304:
+                    return None
                 page = await resp.text()
                 if resp.status != 200:
                     log.debug(
@@ -146,13 +208,19 @@ class Provider:
                         % (url, resp.headers, resp.cookies, page)
                     )
                     raise BadStatusError("Status: %s" % resp.status)
+                if method == "GET":
+                    validators = {}
+                    if resp.headers.get("ETag"):
+                        validators["If-None-Match"] = resp.headers["ETag"]
+                    if resp.headers.get("Last-Modified"):
+                        validators["If-Modified-Since"] = resp.headers["Last-Modified"]
+                    if validators:
+                        self._validators[url] = validators
         except (
             UnicodeDecodeError,
             BadStatusError,
-            asyncio.TimeoutError,
-            aiohttp.ClientOSError,
-            aiohttp.ClientResponseError,
-            aiohttp.ServerDisconnectedError,
+            TimeoutError,
+            aiohttp.ClientError,
         ) as e:
             page = ""
             log.debug("%s is failed. Error: %r;" % (url, e))
@@ -666,6 +734,34 @@ class Proxylist_download(Provider):
         await self._find_on_pages(urls)
 
 
+class Geonode_com(Provider):
+    """GeoNode free-proxy API (JSON).
+
+    Returns host/port pairs directly, so no HTML scraping is involved.
+    """
+
+    domain = "proxylist.geonode.com"
+
+    async def _pipe(self):
+        urls = [
+            "https://proxylist.geonode.com/api/proxy-list"
+            "?limit=500&page=%d&sort_by=lastChecked&sort_type=desc" % page
+            for page in (1, 2)
+        ]
+        await self._find_on_pages(urls)
+
+    def find_proxies(self, page):
+        try:
+            payload = json.loads(page)
+        except ValueError:
+            return []
+        return [
+            (item["ip"], item["port"])
+            for item in payload.get("data", [])
+            if item.get("ip") and item.get("port")
+        ]
+
+
 class ProxyProvider(Provider):
     def __init__(self, *args, **kwargs):
         warnings.warn(
@@ -677,114 +773,125 @@ class ProxyProvider(Provider):
 
 
 PROVIDERS = [
+    # --- GitHub-hosted plain-text lists: the most reliable class of source.
+    # They need no scraping, survive CDN edge caching, and are updated hourly.
     Provider(
-        url="http://www.proxylists.net/",
+        url="https://raw.githubusercontent.com/proxifly/free-proxy-list/main/proxies/all/data.txt",
+        proto=("HTTP", "HTTPS", "SOCKS4", "SOCKS5"),
+    ),
+    Provider(
+        url="https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/http.txt",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 49
+    ),
     Provider(
-        url="https://api.proxyscrape.com/?request=getproxies&proxytype=http",
+        url="https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks4.txt",
+        proto=("SOCKS4",),
+    ),
+    Provider(
+        url="https://raw.githubusercontent.com/TheSpeedX/PROXY-List/master/socks5.txt",
+        proto=("SOCKS5",),
+    ),
+    Provider(
+        url="https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/http.txt",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # added by ZerGo0
+    ),
     Provider(
-        url="https://api.proxyscrape.com/?request=getproxies&proxytype=socks4",
-        proto=("SOCKS4"),
-    ),  # added by ZerGo0
+        url="https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks4.txt",
+        proto=("SOCKS4",),
+    ),
     Provider(
-        url="https://api.proxyscrape.com/?request=getproxies&proxytype=socks5",
-        proto=("SOCKS5"),
-    ),  # added by ZerGo0
+        url="https://raw.githubusercontent.com/monosans/proxy-list/main/proxies/socks5.txt",
+        proto=("SOCKS5",),
+    ),
     Provider(
-        url="http://ipaddress.com/proxy-list/",
+        url="https://raw.githubusercontent.com/roosterkid/openproxylist/main/HTTPS_RAW.txt",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 53
+    ),
+    # --- Live JSON/plain APIs
     Provider(
-        url="https://www.sslproxies.org/",
+        url="https://api.proxyscrape.com/v4/free-proxy-list/get"
+        "?request=display_proxies&protocol=http&proxy_format=ipport&format=text",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 100
+    ),
     Provider(
-        url="https://freshfreeproxylist.wordpress.com/",
-        proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 50
+        url="https://api.proxyscrape.com/v4/free-proxy-list/get"
+        "?request=display_proxies&protocol=socks4&proxy_format=ipport&format=text",
+        proto=("SOCKS4",),
+    ),
     Provider(
-        url="http://proxytime.ru/http",
+        url="https://api.proxyscrape.com/v4/free-proxy-list/get"
+        "?request=display_proxies&protocol=socks5&proxy_format=ipport&format=text",
+        proto=("SOCKS5",),
+    ),
+    Provider(
+        url="https://www.proxy-list.download/api/v1/get?type=http",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 1400
+    ),
+    Provider(
+        url="https://www.proxy-list.download/api/v1/get?type=socks4",
+        proto=("SOCKS4",),
+    ),
+    Provider(
+        url="https://www.proxy-list.download/api/v1/get?type=socks5",
+        proto=("SOCKS5",),
+    ),
+    Geonode_com(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),
+    # --- Scraped HTML tables (still healthy)
     Provider(
         url="https://free-proxy-list.net/",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 300
+    ),
+    Provider(
+        url="https://www.sslproxies.org/",
+        proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
+    ),
+    Provider(url="https://socks-proxy.net/", proto=("SOCKS4", "SOCKS5")),
     Provider(
         url="https://us-proxy.org/",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 200
+    ),
+    Provider(
+        url="https://freshfreeproxylist.wordpress.com/",
+        proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
+    ),
     Provider(
         url="http://fineproxy.org/eng/fresh-proxies/",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 5500
-    Provider(url="https://socks-proxy.net/", proto=("SOCKS4", "SOCKS5")),  # 80
+    ),
     Provider(
         url="http://www.httptunnel.ge/ProxyListForFree.aspx",
         proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 200
-    Provider(
-        url="http://cn-proxy.com/",
-        proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 70
-    Provider(
-        url="https://hugeproxies.com/home/",
-        proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 800
-    Provider(
-        url="http://proxy.rufey.ru/",
-        proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 153
-    Provider(
-        url="https://geekelectronics.org/my-servisy/proxy",
-        proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 400
-    Provider(
-        url="http://pubproxy.com/api/proxy?limit=20&format=txt",
-        proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"),
-    ),  # 20
-    Proxy_list_org(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Xseo_in(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Spys_ru(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Proxylistplus_com(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Proxylist_me(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Foxtools_ru(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25"), max_conn=1),  # noqa: E501
-    Gatherproxy_com(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Nntime_com(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Blogspot_com(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Gatherproxy_com_socks(proto=("SOCKS4", "SOCKS5")),  # noqa: E501
-    Blogspot_com_socks(proto=("SOCKS4", "SOCKS5")),  # noqa: E501
-    Tools_rosinstrument_com(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),  # noqa: E501
-    Tools_rosinstrument_com_socks(proto=("SOCKS4", "SOCKS5")),  # noqa: E501
-    My_proxy_com(max_conn=2),  # noqa: E501
-    Checkerproxy_net(),  # noqa: E501
-    Aliveproxy_com(),  # noqa: E501
-    Freeproxylists_com(),  # noqa: E501
-    Webanetlabs_net(),  # noqa: E501
-    Maxiproxies_com(),  # noqa: E501
-    Proxylist_download(),  # noqa: E501
-    # # Bad...
-    # http://www.proxylist.ro/
-    # Provider(url='http://proxydb.net/',
-    #          proto=('HTTP', 'CONNECT:80', 'HTTPS',
-    #                'CONNECT:25', 'SOCKS4', 'SOCKS5')),
-    # Provider(url='http://www.cybersyndrome.net/pla6.html',
-    #          proto=('HTTP', 'CONNECT:80', 'HTTPS', 'CONNECT:25')),  # 1100
-    # Provider(url='https://www.ip-adress.com/proxy-list',
-    #          proto=('HTTP', 'CONNECT:80', 'HTTPS', 'CONNECT:25')),  # 57
-    # Provider(url='https://www.marcosbl.com/lab/proxies/',
-    #          proto=('HTTP', 'CONNECT:80', 'HTTPS', 'CONNECT:25')),  # 89
-    # Provider(url='http://go4free.xyz/Free-Proxy/',
-    #          proto=('HTTP', 'CONNECT:80', 'HTTPS', 'CONNECT:25')),  # 196
-    # Provider(url='http://blackstarsecurity.com/proxy-list.txt'),  # 7014
-    # Provider(url='http://www.get-proxy.net/proxy-archives'),  # 519
-    # Proxyb_net(proto=('HTTP', 'CONNECT:80', 'HTTPS', 'CONNECT:25')), # 857
-    # Proxz_com(proto=('HTTP', 'CONNECT:80', 'HTTPS', 'CONNECT:25'),
-    #           max_conn=2), # 443
-    # Proxynova_com(proto=('HTTP', 'CONNECT:80', 'HTTPS', 'CONNECT:25')), # 818
-    # _50kproxies_com(),  # 822
-    # Free_proxy_cz(),  # 420
+    ),
+    My_proxy_com(max_conn=2),
+    Spys_ru(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),
+    Proxylistplus_com(proto=("HTTP", "CONNECT:80", "HTTPS", "CONNECT:25")),
+    Webanetlabs_net(),
+]
+
+# Providers kept in the codebase but no longer polled by default. Each one was
+# probed on 2026-12-04 and failed: dead host, 403/410/521, or zero parseable
+# proxies. Restore by listing it explicitly via `providers=[...]`.
+DEAD_PROVIDERS = [
+    "http://www.proxylists.net/",  # timeout
+    "http://ipaddress.com/proxy-list/",  # 403
+    "http://proxytime.ru/http",  # 0 proxies
+    "http://cn-proxy.com/",  # 0 proxies
+    "https://hugeproxies.com/home/",  # connection refused
+    "http://proxy.rufey.ru/",  # connection refused
+    "https://geekelectronics.org/my-servisy/proxy",  # 410 Gone
+    "http://pubproxy.com/api/proxy?limit=20&format=txt",  # 2 proxies, rate-limited
+    "http://www.freeproxylists.com/socks.html",  # connection refused
+    "http://www.gatherproxy.com/proxylist/anonymity/",  # 0 proxies (JS)
+    "http://www.nntime.com/proxy-updated-01.htm",  # 0 proxies
+    "http://www.aliveproxy.com/socks5-list/",  # 2 proxies
+    "http://maxiproxies.com/category/proxy-lists/",  # 0 proxies
+    "https://proxylist.me/",  # 0 proxies
+    "http://api.foxtools.ru/v2/Proxy.txt",  # SSL error
+    "http://tools.rosinstrument.com/raw_free_db.htm",  # 404
+    "http://xseo.in/proxylist",  # 0 proxies
+    "https://checkerproxy.net/",  # API changed
+    "http://50kproxies.com/category/proxy-list/",  # 0 proxies
+    "http://proxyb.net/ajax.php",  # connection refused
+    "http://free-proxy.cz/en/proxylist/main/date/1",  # timeout
+    "http://proxy-list.org/english/index.php?p=1",  # 0 proxies
 ]

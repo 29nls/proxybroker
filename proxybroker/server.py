@@ -1,5 +1,6 @@
 import asyncio
 import heapq
+import random
 import time
 
 from cachetools import TTLCache
@@ -28,7 +29,16 @@ CONNECTED = b"HTTP/1.1 200 Connection established\r\n\r\n"
 
 
 class ProxyPool:
-    """Imports and gives proxies from queue on demand."""
+    """Imports and gives proxies from queue on demand.
+
+    Supported strategies:
+
+    ``best``    rank by (error_rate, avg_resp_time) — reliable and fast first.
+    ``fastest`` rank by avg_resp_time only.
+    ``random``  pick uniformly at random, to spread load across the pool.
+    """
+
+    STRATEGIES = ("best", "fastest", "random")
 
     def __init__(
         self,
@@ -53,35 +63,59 @@ class ProxyPool:
         self._import_timeout = import_timeout
         self._max_import_retries = max_import_retries
 
-        if strategy != "best":
-            raise ValueError("`strategy` only support `best` for now.")
+        if strategy not in self.STRATEGIES:
+            raise ValueError(
+                "`strategy` must be one of %s, got %r"
+                % (", ".join(self.STRATEGIES), strategy)
+            )
+        self._heap_key = (
+            (lambda p: p.avg_resp_time) if strategy == "fastest" else (lambda p: p.priority)
+        )
 
     async def get(self, scheme):
         scheme = scheme.upper()
         if len(self._pool) + len(self._newcomers) < self._min_queue:
-            chosen = await self._import(scheme)
-        elif len(self._newcomers) > 0:
-            chosen = self._newcomers.pop(0)
-        elif self._strategy == "best":
-            # Create a temporary list to store items we need to put back
-            temp_items = []
-            chosen = None
-            # Pop items from heap until we find a suitable proxy
-            while self._pool:
-                priority, proxy = heapq.heappop(self._pool)
-                if scheme in proxy.schemes:
-                    chosen = proxy
-                    # Put back the items we popped but didn't use
-                    for item in temp_items:
-                        heapq.heappush(self._pool, item)
-                    break
-                else:
-                    temp_items.append((priority, proxy))
-            else:
-                # Put back all items if we didn't find a suitable proxy
+            return await self._import(scheme)
+        if self._newcomers:
+            return self._newcomers.pop(0)
+        if self._strategy == "random":
+            chosen = self._get_random(scheme)
+            if chosen is not None:
+                return chosen
+            return await self._import(scheme)
+        return await self._get_best(scheme)
+
+    def _get_random(self, scheme):
+        candidates = [
+            item for item in self._pool if scheme in item[1].schemes
+        ]
+        if not candidates:
+            return None
+        chosen = random.choice(candidates)
+        self._pool.remove(chosen)
+        heapq.heapify(self._pool)
+        return chosen[1]
+
+    async def _get_best(self, scheme):
+        # Create a temporary list to store items we need to put back
+        temp_items = []
+        chosen = None
+        # Pop items from heap until we find a suitable proxy
+        while self._pool:
+            priority, proxy = heapq.heappop(self._pool)
+            if scheme in proxy.schemes:
+                chosen = proxy
+                # Put back the items we popped but didn't use
                 for item in temp_items:
                     heapq.heappush(self._pool, item)
-                chosen = await self._import(scheme)
+                break
+            else:
+                temp_items.append((priority, proxy))
+        else:
+            # Put back all items if we didn't find a suitable proxy
+            for item in temp_items:
+                heapq.heappush(self._pool, item)
+            chosen = await self._import(scheme)
 
         return chosen
 
@@ -103,7 +137,7 @@ class ProxyPool:
                 else:
                     return proxy
 
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 raise NoProxyError(
                     f"Timeout waiting for proxy with scheme {expected_scheme}"
                 ) from None
@@ -124,7 +158,7 @@ class ProxyPool:
         elif proxy.stat["requests"] >= self._min_req_proxy and is_exceed_time:
             log.debug("%s:%d removed from proxy pool" % (proxy.host, proxy.port))
         else:
-            heapq.heappush(self._pool, (proxy.avg_resp_time, proxy))
+            heapq.heappush(self._pool, (self._heap_key(proxy), proxy))
 
         log.debug("%s:%d stat: %s" % (proxy.host, proxy.port, proxy.stat))
 
@@ -219,6 +253,7 @@ class Server:
             max_error_rate,
             max_resp_time,
             min_queue,
+            strategy=kwargs.get("strategy", "best"),
             import_timeout=kwargs.get("import_timeout", 5.0),
             max_import_retries=kwargs.get("max_import_retries", 100),
         )
@@ -501,7 +536,7 @@ class Server:
                 await writer.drain()
 
         except (
-            asyncio.TimeoutError,
+            TimeoutError,
             ConnectionResetError,
             OSError,
             ProxyRecvError,

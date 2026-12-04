@@ -53,8 +53,11 @@ def get_headers(rv=False):
 
 
 def get_all_ip(page):
-    # NOTE: IPv6 addresses support need to be tested
-    return set(IPPattern.findall(page) + IPv6Pattern.findall(page))
+    # IPv6Pattern includes optional surrounding whitespace in its captures.
+    def norm(ip):
+        return ip[0].strip() if isinstance(ip, tuple) else ip.strip()
+
+    return set(IPPattern.findall(page)) | {norm(ip) for ip in IPv6Pattern.findall(page)}
 
 
 def get_status_code(resp, start=9, stop=12):
