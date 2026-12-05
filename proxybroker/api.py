@@ -76,6 +76,8 @@ class Broker:
 
         self.unique_proxies = {}
         self._all_tasks = []
+        self._judge_task = None
+        self._judges_ready = asyncio.Event()
         self._checker = None
         self._server = None
         self._signal_handler_registered = False
@@ -205,14 +207,24 @@ class Broker:
         # judge is only usable if it echoes back one of them. The checker is
         # created first so it exists as soon as find() is called, even if the
         # lookup is still in flight.
-        self._checker._real_ext_ip = await self._resolver.get_real_ext_ips()
+        checker = self._checker
+        checker._real_ext_ip = await self._resolver.get_real_ext_ips()
+        self._judges_ready.clear()
 
-        tasks = [asyncio.create_task(self._checker.check_judges())]
+        async def _verify_judges():
+            try:
+                await checker.check_judges()
+            finally:
+                # Data-loaded proxies can be checked before this task finishes.
+                # Gate them so every check starts with a usable judge pool.
+                self._judges_ready.set()
+
+        self._judge_task = asyncio.create_task(_verify_judges())
         if data:
             task = asyncio.create_task(self._load(data, check=True))
         else:
             task = asyncio.create_task(self._grab(types, check=True))
-        tasks.append(task)
+        tasks = [task]
         self._all_tasks.extend(tasks)
 
     def serve(self, host="127.0.0.1", port=8888, limit=100, **kwargs):
@@ -412,6 +424,7 @@ class Broker:
             await self._proxies.join()
             log.debug("unpause. proxies: %s" % self._proxies.qsize())
 
+        await self._judges_ready.wait()
         await self._on_check.put(None)
         task = asyncio.create_task(self._checker.check(proxy))
         task.add_done_callback(partial(_task_done, proxy))
@@ -430,6 +443,8 @@ class Broker:
     def stop(self):
         """Stop all tasks, and the local proxy server if it's running."""
         self._done()
+        if self._judge_task and not self._judge_task.done():
+            self._judge_task.cancel()
         if self._server:
             self._server.stop()
             self._server = None

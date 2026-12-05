@@ -1,18 +1,18 @@
 
 [tool.poetry]
 name = "proxybroker2"
-version = "2.0.0b1"
-description = "The New (auto rotate) Proxy [Finder | Checker | Server]. HTTP(S) & SOCKS."
-authors = ["BlueT - Matthew Lien - 練喆明 <bluet@bluet.org>", "Denis Constverum <constverum@gmail.com>"]
-repository = "https://github.com/bluet/proxybroker2"
-homepage = "https://proxybroker2.readthedocs.io/"
-documentation = "https://proxybroker2.readthedocs.io/"
+version = "2.1.0.dev0"
+description = "29nls experimental fork: async proxy finder, checker and rotating server (HTTP(S) & SOCKS)"
+authors = ["29nls", "BlueT - Matthew Lien - 練喆明 <bluet@bluet.org>", "Denis Constverum <constverum@gmail.com>"]
+repository = "https://github.com/29nls/proxybroker"
+homepage = "https://github.com/29nls/proxybroker"
+documentation = "https://github.com/29nls/proxybroker#readme"
 license = "Apache-2.0"
 readme = "README.md"
 packages = [{include = "proxybroker"}]
 include = ["proxybroker/data/*.mmdb"]
 classifiers = [
-    'Development Status :: 5 - Production/Stable',
+    'Development Status :: 3 - Alpha',
     'Environment :: Console',
     'Environment :: Web Environment',
     'Intended Audience :: Developers',
@@ -44,7 +44,7 @@ pytest-asyncio = "0.26.0"
 pytest-runner = "^6.0.1"
 alabaster = "^1.0.0"
 pytest-mock = "3.14.0"
-pytest-cov = "^6.1.1"
+pytest-cov = "6.1.1"
 
 [build-system]
 requires = ["poetry-core>=2.1.3"]

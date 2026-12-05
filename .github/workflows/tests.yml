@@ -1,0 +1,46 @@
+name: tests
+
+on:
+  push:
+  pull_request:
+
+jobs:
+  pytest:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ["3.10", "3.11", "3.12", "3.13"]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+        with:
+          enable-cache: true
+      - name: Create virtualenv
+        run: uv venv .venv --python ${{ matrix.python }}
+      - name: Install dependencies
+        run: |
+          uv pip install --python .venv/bin/python -e . \
+            pytest==8.3.5 \
+            pytest-asyncio==0.26.0 \
+            pytest-mock==3.14.0 \
+            pytest-cov==6.1.1
+      - name: Run tests with coverage
+        run: .venv/bin/python -m pytest -q --cov=proxybroker --cov-report=term
+
+  coverage:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - name: Create virtualenv
+        run: uv venv .venv --python 3.13
+      - name: Install dependencies
+        run: |
+          uv pip install --python .venv/bin/python -e . \
+            pytest==8.3.5 \
+            pytest-asyncio==0.26.0 \
+            pytest-mock==3.14.0 \
+            pytest-cov==6.1.1
+      - name: Run coverage
+        run: .venv/bin/python -m pytest -q --cov=proxybroker --cov-report=term-missing

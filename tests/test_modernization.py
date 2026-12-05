@@ -1,10 +1,12 @@
 """Regression tests for the modernization pass: behavior we must not lose."""
 
+import asyncio
 import heapq
 
 import pytest
 
-from proxybroker.checker import _get_anonymity_lvl
+from proxybroker.api import Broker
+from proxybroker.checker import Checker, _get_anonymity_lvl
 from proxybroker.proxy import Proxy
 from proxybroker.resolver import Resolver
 from proxybroker.server import ProxyPool
@@ -73,3 +75,38 @@ def test_pool_strategy_validation_and_wiring():
     assert pool._strategy == "fastest"
     with pytest.raises(ValueError):
         ProxyPool([], strategy="unknown")
+
+
+@pytest.mark.asyncio
+async def test_data_proxies_wait_for_judges(monkeypatch):
+    """A check must not start before the judge pool is verified.
+
+    Regression: proxies loaded from raw data were checked while the judge
+    pool was still empty, so every check failed with "No judges".
+    """
+    events = []
+
+    async def fake_judges(self):
+        events.append("judges-start")
+        await asyncio.sleep(0.05)
+        events.append("judges-done")
+
+    async def fake_check(self, proxy):
+        events.append("check")
+        return True
+
+    async def fake_ips(self):
+        return ["1.2.3.4"]
+
+    monkeypatch.setattr(Checker, "check_judges", fake_judges)
+    monkeypatch.setattr(Checker, "check", fake_check)
+    monkeypatch.setattr(Resolver, "get_real_ext_ips", fake_ips)
+
+    broker = Broker(providers=[], stop_broker_on_sigint=False)
+    await broker.find(types=["HTTPS"], data="1.2.3.4:8080", limit=1)
+    for _ in range(100):
+        if "check" in events:
+            break
+        await asyncio.sleep(0.01)
+
+    assert events.index("judges-done") < events.index("check")

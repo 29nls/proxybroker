@@ -65,3 +65,60 @@ TLS CONNECT→start_tls verified manually through 98.81.204.137:9459
 
 `pyproject.toml`, `proxybroker/{api,checker,judge,providers,proxy,resolver,server,utils}.py`,
 `tests/test_modernization.py`, `docs/BRAINSTORM.md`.
+
+## Open decisions — blocking the next phase
+
+Asked on 2026-12-04; no answer received. These stay **undecided**, not assumed.
+
+1. **Role** — internal production service, local research CLI, public library, or throwaway experiment? Determines auth, SLO, compat, and coverage requirements.
+2. **Consumers of `serve`** — name the actual systems and the cost of one day of downtime.
+3. **Definition of "production-ready"** — which evidence must exist before the README claim is kept (CI, coverage number, soak test, incident runbook)?
+4. **Sensitive traffic** — does traffic through this proxy carry accounts, tokens, payments, or personal data? Determines threat model for `Host: proxycontrol` and unauthenticated pool mutation.
+5. **HTTPS** — invest in private/paid sources, keep trying free sources, drop the claim, or defer? Current state: working judges/TLS, near-zero discovery.
+6. **Fork identity** — keep drop-in compatibility with `bluet/proxybroker2` or make a clean break with fork-owned metadata/version?
+7. **README claims** — prove "100% coverage / zero critical bugs", delete them, or leave them? No CI exists in this fork.
+8. **Time budget & cut line** — what is explicitly **not** being built in the next milestone?
+
+## Owner decisions — 2026-12-05
+
+Owner: `eksperimen, serve, terserah anda, tidak, coba freesource, versi sendiri, buktikan, tida tau, andyng tentukan`.
+
+| # | Decision | Consequence |
+|---|---|---|
+| 1 | Role = **eksperimen** | Drop production claims. No SLO/auth work. |
+| 2 | `serve` is the exercised surface | Keep loopback default; document control plane as experimental. |
+| 3 | "Production-ready" definition = agent's call | Define experimental bar: green CI, measured coverage, honest README. |
+| 4 | No sensitive traffic | Threat model stays local; skip auth/metrics. |
+| 5 | HTTPS = **coba freesource** | Root-cause why HTTPS discovery yields zero; retry free sources only. |
+| 6 | Fork identity = **versi sendiri** | Repo metadata/version point to `29nls/proxybroker`. |
+| 7 | README claims = **buktikan** | Install `pytest-cov`, publish measured number, add CI. |
+| 8 | Cut line = **agent decides** | Skip auth, metrics, DNSBL batch, `py.typed`, TaskGroup rewrite, geoip replacement. Document geoip as known broken. |
+
+All eight decisions are resolved; the open-decision list above is historical.
+
+## Evidence after owner decisions
+
+### HTTPS free-source root cause
+
+- Judge verification itself is healthy: direct `Checker` with `real_ext_ip` set gave `2` HTTPS judges and `2` HTTP judges; TLS CONNECT through a known-good proxy succeeded (`98.81.204.137:9459`).
+- `Broker.find(types=["HTTPS"], data=...)` had a race: `_load()` finished fast and called `_done()`, which cancelled the still-running `check_judges()` task. Proxy checks therefore started against an empty pool.
+- Fix: `_push_to_check()` waits on `self._judges_ready`; `check_judges()` runs as `self._judge_task`, excluded from `_done()` cancellation and cancelled only by `stop()`. Regression test: `test_data_proxies_wait_for_judges`.
+- After the fix, the remaining failure is upstream source quality, not local code: 900 proxies from six live free sources (proxifly HTTPS/HTTP/SOCKS5, monosans, speedx, proxyscrape) → `0` working HTTPS. `curl -x http://84.17.47.150:9002 https://httpbingo.org/get` → `Proxy CONNECT aborted`. Same for `138.199.35.213:9002` and `45.114.142.178:443`.
+- Cut line: free-source HTTPS discovery stays unsupported until a CONNECT-capable source is supplied. No paid/private source work.
+
+### Verification and claims
+
+- `pytest --cov=proxybroker`: `139 passed`, `2023` statements, `1038` missed → **49%** total coverage. Per-file: `cli.py 0%`, `server.py 33%`, `checker.py 31%`, `providers.py 44%`, `api.py 64%`.
+- CI added at `.github/workflows/tests.yml` (Python 3.10–3.13 + coverage job). Badge points at `29nls/proxybroker`.
+- Fork metadata: `pyproject.toml` version `2.1.0.dev0`, repository/homepage `29nls/proxybroker`, classifier `Alpha`.
+- README production/coverage claims removed; measured numbers replace them. `update-geo` remains known broken (retired MaxMind URL) and out of scope.
+- `serve` control plane (`Host: proxycontrol`, no auth, CORS `*`) remains experimental; default bind is loopback.
+
+### `serve` exercise (loopback)
+
+Command: `.venv/bin/python -m proxybroker --log DEBUG serve --host 127.0.0.1 --port 18082 --types HTTP --data /tmp/pb_serve.txt --limit 1 --min-queue 1 --max-tries 2`
+
+- `GET http://proxycontrol/api/remove/103.227.187.241:6090` via the local server → `HTTP/1.1 204 No Content`. Control API only works when curl uses the proxy (`-x`) and the absolute `http://proxycontrol/...` URL; a direct request with a Host override is treated as a normal upstream request.
+- `curl -x http://127.0.0.1:18082 http://httpbingo.org/get` → `HTTP 200` with JSON body; upstream chosen `82.152.163.180:80`.
+- `CONNECT httpbingo.org:443` (HTTPS) through the same HTTP-only pool → `Proxy CONNECT aborted`, then `Server is stopped` via `NoProxyError`. Expected: pool was built with `--types HTTP`; a CONNECT-safe upstream is required for HTTPS serving.
+- Process terminated after the check; no server left running.

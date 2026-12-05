@@ -1,22 +1,13 @@
-ProxyBroker2
-============
+ProxyBroker2 — 29nls fork
+=========================
 
-*🚀 Production-Ready Async Proxy Management - v2.0.0b1*
+*Experimental fork — v2.1.0.dev0*
 
-**The modernized successor to ProxyBroker with Python 3.10-3.13 support, zero critical bugs, and 100% test coverage**
-<!-- ALL-CONTRIBUTORS-BADGE:START - Do not remove or modify this section -->
-[![All Contributors](https://img.shields.io/badge/all_contributors-10-orange.svg?style=flat-square)](#contributors-)
-[![FOSSA Status](https://app.fossa.com/api/projects/git%2Bgithub.com%2Fbluet%2Fproxybroker2.svg?type=shield)](https://app.fossa.com/projects/git%2Bgithub.com%2Fbluet%2Fproxybroker2?ref=badge_shield)
-<!-- ALL-CONTRIBUTORS-BADGE:END -->
+Fork of [bluet/proxybroker2](https://github.com/bluet/proxybroker2). Public CLI/API signatures preserved; no production SLO claimed.
 
-
-[![Quality Gate Status](https://sonarcloud.io/api/project_badges/measure?project=bluet_proxybroker2&metric=alert_status)](https://sonarcloud.io/summary/new_code?id=bluet_proxybroker2)
-![test result](https://github.com/bluet/proxybroker2/actions/workflows/python-test-versions.yml/badge.svg)
-[![GitHub issues](https://img.shields.io/github/issues/bluet/proxybroker2)](https://github.com/bluet/proxybroker2/issues)
-[![GitHub stars](https://img.shields.io/github/stars/bluet/proxybroker2)](https://github.com/bluet/proxybroker2/stargazers)
-[![GitHub forks](https://img.shields.io/github/forks/bluet/proxybroker2)](https://github.com/bluet/proxybroker2/network)
-[![GitHub license](https://img.shields.io/github/license/bluet/proxybroker2)](https://github.com/bluet/proxybroker2/blob/master/LICENSE)
-[![Twitter](https://img.shields.io/twitter/url?style=social&url=https%3A%2F%2Fgithub.com%2Fbluet%2Fproxybroker2)](https://twitter.com/intent/tweet?text=Wow:&url=https%3A%2F%2Fgithub.com%2Fbluet%2Fproxybroker2)
+[![tests](https://github.com/29nls/proxybroker/actions/workflows/tests.yml/badge.svg)](https://github.com/29nls/proxybroker/actions/workflows/tests.yml)
+![tests](https://img.shields.io/badge/tests-139%20passed-brightgreen)
+![coverage](https://img.shields.io/badge/coverage-49%25-yellow)
 
 ProxyBroker2 is an open source tool that asynchronously finds public proxies from 50+ sources, validates them against judge servers, and can operate as a rotating proxy server.
 
@@ -25,7 +16,7 @@ ProxyBroker2 is an open source tool that asynchronously finds public proxies fro
 Features
 --------
 
--   Finds more than 7000 working proxies from \~50 sources.
+-   Finds public proxies from multiple sources (count varies with source health).
 -   Support protocols: HTTP(S), SOCKS4/5. Also CONNECT method to ports 80 and 23 (SMTP).
 -   Proxies may be filtered by type, anonymity level, response time, country and status in DNSBL.
 -   Work as a proxy server that distributes incoming requests to external proxies. With automatic proxy rotation.
@@ -33,27 +24,23 @@ Features
 -   Automatically removes duplicate proxies.
 -   Is asynchronous.
 
-🎉 What's New in ProxyBroker2 v2.0.0b1
----------------------------------------
+What changed in v2.1.0.dev0 (experimental)
+------------------------------------------
 
-## 🚀 Production-Ready Features
+-   Probe-verified provider list, shared `aiohttp.ClientSession`, retry with jitter, conditional requests.
+-   Dual-stack judge verification against every observed external IP (IPv4 + IPv6), per-instance `JudgePool`.
+-   Per-instance TTL DNS cache, IPv6 literal resolution, retry per pinned endpoint.
+-   Pool ranking by error rate and response time; `--strategy best|fastest|random` wired end to end.
+-   Test pins and regression tests; CI workflow added. Measured coverage: **49%** (`2023` statements, `1038` missed).
+-   Known limits: free HTTPS/CONNECT sources yielded **0/900** working proxies in the latest probe; `update-geo` uses a retired MaxMind URL; `serve` control plane has no auth.
 
--   **✅ Zero Critical Bugs** - Fixed all signal handler leaks, deadlocks, and heap corruption
--   **✅ 100% Test Coverage** - All 131 tests passing with comprehensive validation
--   **✅ Modern Async Patterns** - Updated from deprecated asyncio patterns for Python 3.10-3.13
--   **✅ Type Safety** - Enhanced API with proper type validation and error handling
--   **✅ Resource Management** - Comprehensive cleanup and connection management
--   **✅ Cache Optimization** - Smart scheme caching with proper invalidation
+Core capabilities
+-----------------
 
-## 🛠️ Core Capabilities
-
--   **🔄 Asynchronous Operations** - Built on asyncio for high-performance concurrent processing
--   **🌐 Protocol Support** - HTTP, HTTPS, SOCKS4, SOCKS5, CONNECT:80, CONNECT:25
--   **🕵️ Anonymity Detection** - Transparent, Anonymous, and High anonymity validation
--   **📡 50+ Proxy Sources** - Automatically discovers and validates from multiple providers
--   **🖥️ Proxy Server Mode** - Deploy your own rotating proxy server with automatic failover
--   **🎯 Smart Filtering** - Filter by country, protocol, anonymity level, response time
--   **🐍 Modern Python** - Full support for Python 3.10, 3.11, 3.12, and 3.13
+-   Async discovery, checking, and rotating proxy server.
+-   HTTP, SOCKS4, SOCKS5; HTTPS via CONNECT where upstream proxies permit it.
+-   Anonymity detection (Transparent/Anonymous/High), country, timeout, and DNSBL filters.
+-   Python 3.10–3.13 supported by CI matrix (local verification ran on 3.13.5).
 
 
 
@@ -121,34 +108,15 @@ Requirements
 Installation
 ------------
 
-### 📦 Install v2.0.0b1 (Production Ready Beta)
+### Install experimental fork v2.1.0.dev0
 
-> 🎉 **ProxyBroker2 v2.0.0b1 is production-ready!** Zero critical bugs, 100% test coverage, and full Python 3.10-3.13 support.
-
-> ⚠️ **WARNING**: The PyPI package `proxybroker` is outdated (v0.3.2) and no longer maintained. Use ProxyBroker2 from GitHub for the latest production-ready version.
-
-**Install the latest stable release:**
+This fork is for experiments and local research. It is not a production-ready release.
 
 ``` {.sourceCode .bash}
-# Install stable v2.0.0b1 release
-$ pip install -U git+https://github.com/bluet/proxybroker2.git@v2.0.0b1
-
-# Or install latest development version
-$ pip install -U git+https://github.com/bluet/proxybroker2.git
+$ pip install -U git+https://github.com/29nls/proxybroker.git@main
 ```
 
-**Why ProxyBroker2 v2.0.0b1?**
-- **🚀 Production Ready**: Zero critical bugs, thoroughly tested
-- **🐍 Modern Python**: Full Python 3.10-3.13 compatibility
-- **⚡ High Performance**: Modern async patterns and optimizations
-- **🛡️ Stable API**: Contract-based testing ensures backward compatibility
-- **📚 Great Docs**: Comprehensive guides and API documentation
-
-### Use pre-built Docker image
-
-``` {.sourceCode .bash}
-$ docker pull bluet/proxybroker2
-```
+Upstream project remains [bluet/proxybroker2](https://github.com/bluet/proxybroker2); the PyPI package `proxybroker` is an older, separate project.
 
 ### Build bundled one-file executable with pyinstaller
 
@@ -467,7 +435,7 @@ pip install git+https://github.com/bluet/proxybroker2.git
 
 ### ✅ API Compatibility
 
-The Python API remains **100% compatible**:
+Public Python API signatures are preserved:
 ```python
 # This code works in both versions
 import asyncio
