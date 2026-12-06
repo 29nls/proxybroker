@@ -2,7 +2,7 @@
 [tool.poetry]
 name = "proxybroker2"
 version = "2.1.0.dev0"
-description = "29nls experimental fork: async proxy finder, checker and rotating server (HTTP(S) & SOCKS)"
+description = "29nls experimental fork: async proxy finder, checker and rotating server (HTTP, SOCKS4/5; HTTPS/CONNECT path experimental)"
 authors = ["29nls", "BlueT - Matthew Lien - 練喆明 <bluet@bluet.org>", "Denis Constverum <constverum@gmail.com>"]
 repository = "https://github.com/29nls/proxybroker"
 homepage = "https://github.com/29nls/proxybroker"
@@ -44,7 +44,7 @@ pytest-asyncio = "0.26.0"
 pytest-runner = "^6.0.1"
 alabaster = "^1.0.0"
 pytest-mock = "3.14.0"
-pytest-cov = "6.1.1"
+pytest-cov = "7.1.0"
 
 [build-system]
 requires = ["poetry-core>=2.1.3"]

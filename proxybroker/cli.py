@@ -2,6 +2,7 @@
 
 import argparse
 import asyncio
+import ipaddress
 import json
 import logging
 import sys
@@ -12,7 +13,15 @@ if sys.platform == "win32":
 
 from . import __version__ as version
 from .api import Broker
-from .utils import update_geoip_db
+
+
+def _is_loopback_host(host):
+    if host.lower() == "localhost":
+        return True
+    try:
+        return ipaddress.ip_address(host).is_loopback
+    except ValueError:
+        return False
 
 
 def create_parser():
@@ -89,15 +98,13 @@ def create_parser():
     uparser = subparsers.add_parser(
         "update-geo",
         add_help=False,
-        help="Download and use a detailed GeoIP database",
+        help="Unsupported: retired MaxMind GeoIP download endpoint",
         description=(
-            "Download and use a detailed GeoIP DB to get "
-            "additional geolocation information of the proxy "
-            "(ISO and name of region, city name)."
+            "Unsupported. The MaxMind GeoLite endpoint used by this command "
+            "has been retired; use a maintained GeoIP database source instead."
         ),
     )
     uparser_group = uparser.add_argument_group(title="Options")
-    uparser.set_defaults(func=update_geoip_db)
     add_help_arg(uparser_group)
 
     return parser
@@ -217,6 +224,15 @@ def add_serve_args(group):
         type=str,
         default="127.0.0.1",
         help="Host of local proxy server",
+    )
+    group.add_argument(
+        "--allow-remote",
+        action="store_true",
+        dest="allow_remote",
+        help=(
+            "Explicitly allow binding to a non-loopback host. "
+            "The control API has no authentication."
+        ),
     )
     group.add_argument(
         "--port", type=int, default=8888, help="Port of local proxy server"
@@ -375,8 +391,16 @@ def cli(args=sys.argv[1:]):
         parser.print_help()
         return
     elif ns.command == "update-geo":
-        ns.func()
-        return
+        parser.error(
+            "update-geo is unsupported: its MaxMind endpoint is retired; "
+            "use a maintained GeoIP database source instead"
+        )
+
+    if ns.command == "serve" and not ns.allow_remote and not _is_loopback_host(ns.host):
+        parser.error(
+            "refusing to bind serve to non-loopback host %r; "
+            "pass --allow-remote to accept the unauthenticated control API" % ns.host
+        )
 
     logging.basicConfig(
         format="%(asctime)s - %(levelname)s - %(name)s - %(message)s",
@@ -422,7 +446,7 @@ def cli(args=sys.argv[1:]):
     elif ns.command == "grab":
         tasks.append(broker.grab(countries=ns.countries, limit=ns.limit))
     elif ns.command == "serve":
-        broker.serve(
+        serve_kwargs = dict(
             host=ns.host,
             port=ns.port,
             limit=ns.limit,
@@ -441,6 +465,9 @@ def cli(args=sys.argv[1:]):
             strict=ns.strict,
             dnsbl=ns.dnsbl,
         )
+        if ns.srv_max_tries is not None:
+            serve_kwargs["max_tries"] = ns.srv_max_tries
+        broker.serve(**serve_kwargs)
         print("Server started at http://%s:%d" % (ns.host, ns.port))
 
     try:

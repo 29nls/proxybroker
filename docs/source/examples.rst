@@ -4,7 +4,7 @@
 Examples
 ========
 
-All examples are also available at `GitHub <https://github.com/bluet/proxybroker2/tree/master/examples>`_
+All examples are also available at `GitHub <https://github.com/29nls/proxybroker/tree/main/examples>`_
 
 .. literalinclude:: ../../examples/basic.py
 
@@ -25,6 +25,12 @@ All examples are also available at `GitHub <https://github.com/bluet/proxybroker
 :download:`Download this example <../../examples/find_and_use.py>`.
 
 ---------
+
+.. note::
+
+   This example is experimental. The bundled ``smtp://`` judge is no longer
+   accepted on DNS resolution alone, so ``find()`` fails closed until a judge
+   that completes a real SMTP probe is supplied.
 
 .. literalinclude:: ../../examples/proxy_smtp_port.py
 

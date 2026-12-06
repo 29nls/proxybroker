@@ -34,8 +34,8 @@ ProxyBroker2 is a **production-ready** async proxy finder, checker, and server t
 Features
 --------
 
-* Finds more than 7000 working proxies from ~50 sources.
-* Support protocols: HTTP(S), SOCKS4/5. Also CONNECT method to ports 80 and 23 (SMTP).
+* Discovers public proxies; yield varies with source health (latest HTTPS probe: 0/900 working).
+* Protocols: HTTP, SOCKS4/5, CONNECT:80. The HTTPS/CONNECT path exists but bundled free sources supply no CONNECT-capable proxies; CONNECT:25 additionally requires a judge that passes a real SMTP probe.
 * Proxies may be filtered by type, anonymity level, response time, country and status in DNSBL.
 * Work as a proxy server that distributes incoming requests to external proxies. With automatic proxy rotation.
 * All proxies are checked to support Cookies and Referer (and POST requests if required).

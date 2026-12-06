@@ -1,5 +1,10 @@
-"""Find 10 working proxies supporting CONNECT method
-to 25 port (SMTP) and save them to a file."""
+"""Find proxies supporting CONNECT to port 25 (SMTP) - experimental.
+
+The bundled ``smtp://smtp.gmail.com`` judge is no longer accepted on DNS
+resolution alone. Without a judge that completes a real SMTP probe,
+``Broker.find()`` fails closed with ``RuntimeError`` instead of returning an
+empty result.
+"""
 
 import asyncio
 

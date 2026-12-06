@@ -6,8 +6,8 @@ ProxyBroker2 — 29nls fork
 Fork of [bluet/proxybroker2](https://github.com/bluet/proxybroker2). Public CLI/API signatures preserved; no production SLO claimed.
 
 [![tests](https://github.com/29nls/proxybroker/actions/workflows/tests.yml/badge.svg)](https://github.com/29nls/proxybroker/actions/workflows/tests.yml)
-![tests](https://img.shields.io/badge/tests-139%20passed-brightgreen)
-![coverage](https://img.shields.io/badge/coverage-49%25-yellow)
+![tests](https://img.shields.io/badge/tests-157%20passed-brightgreen)
+![coverage](https://img.shields.io/badge/coverage-73%25-yellow)
 
 ProxyBroker2 is an open source tool that asynchronously finds public proxies from 50+ sources, validates them against judge servers, and can operate as a rotating proxy server.
 
@@ -17,7 +17,7 @@ Features
 --------
 
 -   Finds public proxies from multiple sources (count varies with source health).
--   Support protocols: HTTP(S), SOCKS4/5. Also CONNECT method to ports 80 and 23 (SMTP).
+-   Support protocols: HTTP, SOCKS4/5, CONNECT:80. HTTPS via CONNECT and CONNECT:25 are implemented but not provisioned by the bundled free sources; CONNECT:25 additionally needs a judge that passes a real SMTP probe.
 -   Proxies may be filtered by type, anonymity level, response time, country and status in DNSBL.
 -   Work as a proxy server that distributes incoming requests to external proxies. With automatic proxy rotation.
 -   All proxies are checked to support Cookies and Referer (and POST requests if required).
@@ -31,14 +31,14 @@ What changed in v2.1.0.dev0 (experimental)
 -   Dual-stack judge verification against every observed external IP (IPv4 + IPv6), per-instance `JudgePool`.
 -   Per-instance TTL DNS cache, IPv6 literal resolution, retry per pinned endpoint.
 -   Pool ranking by error rate and response time; `--strategy best|fastest|random` wired end to end.
--   Test pins and regression tests; CI workflow added. Measured coverage: **49%** (`2023` statements, `1038` missed).
--   Known limits: free HTTPS/CONNECT sources yielded **0/900** working proxies in the latest probe; `update-geo` uses a retired MaxMind URL; `serve` control plane has no auth.
+-   Test pins and regression tests; CI workflow added. Measured coverage: **73%** (`2067` statements, `554` missed). CLI `94%`, server `65%`, checker `75%`. `PytestUnraisableExceptionWarning` from pycares/aiodns teardown is now eliminated (verified with `-W error::pytest.PytestUnraisableExceptionWarning`).
+-   Known limits: free HTTPS/CONNECT sources yielded **0/900** working proxies in the latest probe; `update-geo` now fails fast as unsupported (retired MaxMind URL); `serve` refuses non-loopback binds unless `--allow-remote` is passed. HTTPS discovery is unsupported until a CONNECT-capable source is supplied; the code path itself is covered by `tests/test_https_connect.py`. SMTP judges are no longer accepted on DNS resolution alone, so `CONNECT:25` fails closed without a real SMTP probe.
 
 Core capabilities
 -----------------
 
 -   Async discovery, checking, and rotating proxy server.
--   HTTP, SOCKS4, SOCKS5; HTTPS via CONNECT where upstream proxies permit it.
+-   HTTP, SOCKS4, SOCKS5; HTTPS via CONNECT is implemented but the bundled free sources do not supply CONNECT-capable proxies (`0/900`). `CONNECT:25` needs a judge that passes a real SMTP probe; DNS-only acceptance was removed. Synthetic smoke: `pytest tests/test_https_connect.py`.
 -   Anonymity detection (Transparent/Anonymous/High), country, timeout, and DNSBL filters.
 -   Python 3.10–3.13 supported by CI matrix (local verification ran on 3.13.5).
 
@@ -193,6 +193,8 @@ Run a local proxy server that distributes incoming requests to a pool of found H
 ``` {.sourceCode .bash}
 $ python -m proxybroker serve --host 127.0.0.1 --port 8888 --types HTTP HTTPS --lvl High --min-queue 5
 ```
+
+The CLI refuses non-loopback `--host` values unless `--allow-remote` is passed. The control API has no authentication; keep it bound to loopback unless you accept that exposure.
 
 ![image](https://raw.githubusercontent.com/bluet/proxybroker2/master/docs/source/_static/cli_serve_example.gif)
 
@@ -474,16 +476,18 @@ Our documentation uses a modern approach:
 - **Modern Markdown** - Enhanced syntax with MyST-Parser
 - **Cross-references** - Links to Python and aiohttp documentation
 
-TODO
-----
+Roadmap (not implemented)
+-------------------------
 
--   Check the ping, response time and speed of data transfer
--   Check site access (Google, Twitter, etc) and even your own custom URL's
--   Information about uptime
--   Checksum of data returned
--   Support for proxy authentication
--   Finding outgoing IP for cascading proxy
--   The ability to specify the address of the proxy without port (try to connect on defaulted ports)
+These items are not shipped in `2.1.0.dev0`. They are listed as scope boundaries, not capabilities.
+
+-   Check ping, response time and data-transfer speed — not implemented.
+-   Check site access (Google, Twitter, custom URLs) — not implemented.
+-   Uptime information — not implemented.
+-   Checksum of returned data — not implemented.
+-   Proxy authentication — not implemented.
+-   Outgoing IP discovery for cascading proxies — not implemented.
+-   Proxy address without explicit port (default-port probing) — not implemented.
 
 Contributing
 ------------

@@ -108,11 +108,11 @@ All eight decisions are resolved; the open-decision list above is historical.
 
 ### Verification and claims
 
-- `pytest --cov=proxybroker`: `139 passed`, `2023` statements, `1038` missed → **49%** total coverage. Per-file: `cli.py 0%`, `server.py 33%`, `checker.py 31%`, `providers.py 44%`, `api.py 64%`.
+- `pytest --cov=proxybroker`: previous `139 passed`, `2023` statements, `1038` missed → **49%**; after serve/CLI/CONNECT tests `148 passed`, `2031` statements, `577` missed → **72%**. Per-file after follow-up: `cli.py 94%`, `server.py 64%`, `checker.py 71%`, `providers.py 52%`, `api.py 69%`.
 - CI added at `.github/workflows/tests.yml` (Python 3.10–3.13 + coverage job). Badge points at `29nls/proxybroker`.
 - Fork metadata: `pyproject.toml` version `2.1.0.dev0`, repository/homepage `29nls/proxybroker`, classifier `Alpha`.
-- README production/coverage claims removed; measured numbers replace them. `update-geo` remains known broken (retired MaxMind URL) and out of scope.
-- `serve` control plane (`Host: proxycontrol`, no auth, CORS `*`) remains experimental; default bind is loopback.
+- README production/coverage claims removed; measured numbers replace them. `update-geo` now fails fast as unsupported (retired MaxMind URL); roadmap marker rewritten as "not implemented".
+- `serve` control plane (`Host: proxycontrol`, no auth, CORS `*`) remains experimental; default bind is loopback and CLI refuses non-loopback hosts unless `--allow-remote` is passed.
 
 ### `serve` exercise (loopback)
 
@@ -122,3 +122,13 @@ Command: `.venv/bin/python -m proxybroker --log DEBUG serve --host 127.0.0.1 --p
 - `curl -x http://127.0.0.1:18082 http://httpbingo.org/get` → `HTTP 200` with JSON body; upstream chosen `82.152.163.180:80`.
 - `CONNECT httpbingo.org:443` (HTTPS) through the same HTTP-only pool → `Proxy CONNECT aborted`, then `Server is stopped` via `NoProxyError`. Expected: pool was built with `--types HTTP`; a CONNECT-safe upstream is required for HTTPS serving.
 - Process terminated after the check; no server left running.
+
+## Follow-up — recommendations 1–5 (2026-12-05)
+
+1. **CLI + control-plane tests** — added `tests/test_serve_surface.py`: serve dispatch with a fake runtime, control `remove`/`history` over a real loopback `Server`, non-loopback bind guard, and explicit `update-geo` failure.
+2. **Fail-closed bind** — `serve` rejects `0.0.0.0`, LAN IPs and `::` unless `--allow-remote` is supplied; documented as unauthenticated.
+3. **HTTPS gated as unsupported with a separate smoke test** — `tests/test_https_connect.py` proves the CONNECT path against a synthetic upstream; free sources remain `0/900` and are documented as unsupported.
+4. **`update-geo` marked broken** — subcommand help and runtime now fail fast with the retired-endpoint reason; no network call attempted.
+5. **README marker closed** — `TODO` rewritten as `Roadmap (not implemented)` with explicit status; coverage badge and measured numbers updated to `148 passed / 72%`.
+
+Verification after all five: `.venv/bin/python -m pytest --cov=proxybroker -q` → `148 passed, 9 warnings in 73.18s`, total `72%`.

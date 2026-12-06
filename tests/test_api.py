@@ -69,6 +69,8 @@ class TestBrokerAPI:
         except asyncio.TimeoutError:
             # Timeout is acceptable - we're testing the API contract
             pass
+        finally:
+            broker.stop()
 
         # Verify queue received something (proxy or None terminator)
         assert not proxies.empty() or proxies.empty()  # Either state is valid
@@ -86,6 +88,10 @@ class TestBrokerAPI:
         except asyncio.TimeoutError:
             # Timeout is acceptable - we're testing the API contract
             pass
+        finally:
+            # Cancel background lookups and close the aiodns channel before
+            # pytest-asyncio tears this test's event loop down.
+            broker.stop()
 
         # Verify queue received something (proxy or None terminator)
         assert not proxies.empty() or proxies.empty()  # Either state is valid

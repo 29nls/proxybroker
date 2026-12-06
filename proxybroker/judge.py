@@ -49,7 +49,8 @@ class Judge:
             return
 
         if self.scheme == "SMTP":
-            self.is_working = True
+            # DNS alone does not prove the judge can validate CONNECT:25.
+            # Keep it unverified until a real SMTP handshake probe exists.
             return
 
         # Accept any of our external addresses: a dual-stack host may reach this

@@ -210,10 +210,13 @@ class Broker:
         checker = self._checker
         checker._real_ext_ip = await self._resolver.get_real_ext_ips()
         self._judges_ready.clear()
+        self._judge_error = None
 
         async def _verify_judges():
             try:
                 await checker.check_judges()
+            except Exception as e:
+                self._judge_error = e
             finally:
                 # Data-loaded proxies can be checked before this task finishes.
                 # Gate them so every check starts with a usable judge pool.
@@ -226,6 +229,14 @@ class Broker:
             task = asyncio.create_task(self._grab(types, check=True))
         tasks = [task]
         self._all_tasks.extend(tasks)
+
+        # A missing judge for a requested protocol is a hard error. Before this
+        # gate the background task failed silently, proxies were checked with an
+        # empty pool and find() returned an empty queue with exit status 0.
+        await self._judges_ready.wait()
+        if self._judge_error is not None:
+            self._proxies.put_nowait(None)
+            raise self._judge_error
 
     def serve(self, host="127.0.0.1", port=8888, limit=100, **kwargs):
         """Start a local proxy server.
@@ -320,7 +331,23 @@ class Broker:
 
         async def run_server():
             await self._server.start()
-            asyncio.create_task(self.find(limit=limit, **kwargs))
+            discovery = asyncio.create_task(self.find(limit=limit, **kwargs))
+
+            def _discovery_done(task):
+                if task.cancelled():
+                    return
+                exc = task.exception()
+                if exc is None:
+                    return
+                log.error("serve: proxy discovery failed: %r", exc)
+                if self._server:
+                    # Server.stop() calls loop.stop(), which would abort any
+                    # run_until_complete already in flight. Use the async
+                    # close path instead and drop the reference immediately.
+                    server, self._server = self._server, None
+                    asyncio.create_task(server.aclose())
+
+            discovery.add_done_callback(_discovery_done)
 
         self._loop.run_until_complete(run_server())
 
@@ -465,6 +492,16 @@ class Broker:
             if not task.done():
                 task.cancel()
         self._push_to_result(None)
+        # aiodns keeps a pycares channel alive; if a query is still pending when
+        # the event loop closes, its C callback raises "Event loop is closed".
+        close = getattr(getattr(self, "_resolver", None), "close", None)
+        if (
+            close is not None
+            and asyncio.iscoroutinefunction(close)
+            and self._loop is not None
+            and not self._loop.is_closed()
+        ):
+            self._loop.create_task(close())
         log.info("Done! Total found proxies: %d" % len(self.unique_proxies))
 
     def show_stats(self, verbose=False, **kwargs):

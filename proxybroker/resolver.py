@@ -49,7 +49,13 @@ class Resolver:
         except RuntimeError:
             # No running event loop, will be set later
             self._loop = loop
-        self._resolver = aiodns.DNSResolver()
+        # aiodns defaults to asyncio.get_event_loop() when no loop is passed;
+        # constructing it outside a running loop binds callbacks to the default
+        # loop, which then closes and raises RuntimeError in the pycares
+        # callback. Bind explicitly, or defer until resolve() has a loop.
+        self._resolver = (
+            aiodns.DNSResolver(loop=self._loop) if self._loop is not None else None
+        )
         # Instance-scoped TTL cache. The upstream version used a class-level
         # dict, which leaked entries across Resolver instances and processes'
         # lifetimes and never expired stale DNS records.
@@ -193,8 +199,13 @@ class Resolver:
         return value
 
     async def _resolve(self, host, qtype):
+        resolver = self._resolver
+        if resolver is None:
+            resolver = self._resolver = aiodns.DNSResolver(
+                loop=asyncio.get_running_loop()
+            )
         try:
             async with asyncio.timeout(self._timeout):
-                return await self._resolver.query(host, qtype)
+                return await resolver.query(host, qtype)
         except (aiodns.error.DNSError, TimeoutError) as e:
             raise ResolveError from e

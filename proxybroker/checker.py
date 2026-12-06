@@ -43,6 +43,7 @@ class Checker:
         self._strict = strict
         self._dnsbl = dnsbl or []
         self._types = types or {}
+        self._requested_types = set(self._types)
         try:
             self._loop = loop or asyncio.get_running_loop()
         except RuntimeError:
@@ -102,6 +103,24 @@ class Checker:
                 UserWarning,
                 stacklevel=2,
             )
+        missing = []
+        if (
+            any(
+                p in self._requested_types
+                for p in ("HTTP", "CONNECT:80", "SOCKS4", "SOCKS5")
+            )
+            and not self._judge_pool.has("HTTP")
+        ):
+            missing.append("HTTP")
+        if "HTTPS" in self._requested_types and not self._judge_pool.has("HTTPS"):
+            missing.append("HTTPS")
+        if "CONNECT:25" in self._requested_types and not self._judge_pool.has("SMTP"):
+            missing.append("SMTP")
+        if missing:
+            raise RuntimeError(
+                "Not found judges for requested protocols: %s" % ", ".join(missing)
+            )
+
         if self._judges:
             log.debug("Loaded: %d proxy judges" % len(set(self._judges)))
         else:
